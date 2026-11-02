@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-2
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
@@ -22,7 +23,10 @@ import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { connectTerminalWorker, type TerminalWorkerConnection } from "./terminal-worker-client.js";
 import { launchTerminalWorker } from "./terminal-worker-launch.js";
 import { identifyTerminalWorker } from "./terminal-worker-ownership.js";
-import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
+import {
+  createTerminalWorkerProcessInspector,
+  type TerminalWorkerProcessInspector,
+} from "./terminal-worker-processes.js";
 import { reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
   listTerminalWorkerRecords,
@@ -1002,6 +1006,8 @@ export interface StartWorkerTerminalManagerOptions {
    * is created (existing workers are still adopted). Production leaves this true.
    */
   eagerLaunch?: boolean;
+  /** Process inspection; tests inject failures here. Defaults to the system inspector. */
+  inspector?: TerminalWorkerProcessInspector;
 }
 
 // The current worker plus one draining a previous protocol. Every live worker counts,
@@ -1016,6 +1022,12 @@ interface LiveWorkerRecord {
   fit: TerminalWorkerProtocolFit;
 }
 
+/** The injected process inspector (tests), else the system one (idimsh/paseo PC-2). */
+function resolveInspector(
+  options: Pick<StartWorkerTerminalManagerOptions, "inspector">,
+): TerminalWorkerProcessInspector {
+  return options.inspector ?? createTerminalWorkerProcessInspector();
+}
 /**
  * Connects the daemon to its terminal workers. A worker of this daemon's protocol is adopted
  * (restart, crash, `stop --keep-terminals`); one a protocol older is adopted to drain; anything
@@ -1030,7 +1042,7 @@ export async function startWorkerTerminalManager(
   options: StartWorkerTerminalManagerOptions,
 ): Promise<DaemonTerminalManager> {
   const logger = options.logger.child({ module: "terminal-worker" });
-  const inspector = createTerminalWorkerProcessInspector();
+  const inspector = resolveInspector(options);
   const log = (message: string, fields?: Record<string, unknown>) => logger.info(fields, message);
   const live: LiveWorkerRecord[] = [];
   const toReap: string[] = [];

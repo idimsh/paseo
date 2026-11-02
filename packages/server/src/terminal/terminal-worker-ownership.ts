@@ -1,4 +1,8 @@
-import type { ManagedProcessInspection } from "../server/managed-processes/managed-processes.js";
+// Modified in idimsh/paseo: PC-2
+import {
+  birthTimeMatches,
+  type ManagedProcessInspection,
+} from "../server/managed-processes/managed-processes.js";
 import { connectTerminalWorker, probeTerminalWorkerSocket } from "./terminal-worker-client.js";
 import { type TerminalWorkerRecord } from "./terminal-worker-record.js";
 
@@ -82,7 +86,7 @@ function classifyBirth(
   if (!recordedStartedAt || !startedAt) {
     return { status: "unknown", reason: "birth time unavailable" };
   }
-  if (startedAt !== recordedStartedAt) {
+  if (!birthTimeMatches(recordedStartedAt, inspection.snapshot)) {
     return { status: "unrelated", reason: "pid reused by a process with another birth time" };
   }
   return { status: "owned" };
