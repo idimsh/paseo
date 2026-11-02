@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-3
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -5462,7 +5463,7 @@ export class Session {
     this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
 
     try {
-      await cancelAgentRunCommand(
+      const { cancelled } = await cancelAgentRunCommand(
         { agentManager: this.agentManager, logger: this.sessionLogger },
         agentId,
       );
@@ -5476,6 +5477,7 @@ export class Session {
             agentId,
             agent: payload,
             error: null,
+            cancelled,
           },
         });
       }
