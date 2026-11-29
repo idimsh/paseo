@@ -26,6 +26,20 @@ One commit per patch, each with its tests. Listed in application order.
 | PC-8  | "Allow, don't ask again" action on Claude tool requests; for an agent whose provider has a permission policy, the daemon (client sessions only) moves the rule from `ask` to `allow` in the config; running sessions answer requests the new policy allows until their query next launches with it; otherwise Claude's own suggestion for the tool is saved | subject `PC-8: …` (fixes squashed at the `v0.18.1` rebase) | patched |
 | PC-12 | `PluginServerContext.paseo`: a server plugin reaches its Paseo API from the moment `contribute()` runs, the same object hooks and handlers get, so it can reconcile at start                                                                                                                                                                                | subject `PC-12: …`                                         | patched |
 
+## Upkeep
+
+Dependency fixes that upstream has not made yet. One commit each, after the patches; drop one when upstream
+catches up.
+
+| ID   | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Commit            | Why                                                                                                                             |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| UP-1 | Daemon runtime dependency fixes. `packages/server`: `@modelcontextprotocol/sdk` 1.32.2, `undici` ^7.30.2, `ws` ^8.23.1, `zod` ^4.6.7, `markdown-it` ^15.0.3, `express` ^4.22.3; `ws` ^8.23.1 in the root, `client` and `relay`. Root `overrides`: `body-parser@1` 1.20.9, `body-parser@2` 2.4.0, `fast-uri@3` 3.1.9, `hono` 4.13.23, `ip-address@10` 10.7.7, `proxy-addr` 2.0.8. Lockfile: in-range updates of `@hono/node-server`, `qs`, `fast-copy`, `i18next`. `protocol/messages.ts`: `.optional()` dropped before `.prefault({})` (same parse; zod 4.6 typing) | subject `UP-1: …` | `npm audit --omit=dev --workspace packages/server`: 2 critical and 14 high at `v0.18.1`, none left in the daemon's runtime tree |
+
+On a rebase, re-apply UP-1 by hand rather than resolving its lockfile: reset the lockfile to the new base, apply the
+`package.json` changes still needed, then `npm install` and, for an override npm leaves unapplied on an existing
+lock entry, `npm update <package>`. Never delete lock entries by hand: npm then drops the package instead of
+re-resolving it.
+
 ## Rebase onto a new upstream commit
 
 1. Stop the daemons; back up their homes. Keep the current tag as the rollback build.

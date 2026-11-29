@@ -1,4 +1,4 @@
-// Modified in idimsh/paseo: PC-3
+// Modified in idimsh/paseo: PC-3, UP-1
 import { AgentMessageSchema } from "./agent-message.js";
 import {
   HostsListRequestSchema,
@@ -6526,7 +6526,8 @@ export const PullRequestTimelineResponseSchema = z.object({
       // daemon floor is >= v0.2.0.
       authState: ForgeAuthStateSchema,
     })
-    .optional()
+    // UP-1: prefault() already accepts a missing payload; zod >= 4.6 types `.optional().prefault()` as possibly
+    // undefined, which broke every consumer of this message.
     .prefault({}),
 });
 
