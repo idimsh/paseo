@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-1
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
@@ -2045,6 +2046,28 @@ export async function createPaseoDaemon(
   };
 
   const stop = async (options?: { keepTerminals?: boolean }) => {
+    // Before the first await: turns torn down by the stop fail within milliseconds. A turn
+    // that completes cleanly before capture is forgotten; a failed or canceled one keeps its mark.
+    const noteRunningAgents = () =>
+      restartRecovery.noteRunningAgents(
+        agentManager
+          .listAgents()
+          .filter((agent) => agentManager.hasInFlightRun(agent.id))
+          .map((agent) => agent.id),
+      );
+    noteRunningAgents();
+    // Until capture, an agent someone closes (kill_agent) is forgotten too; after capture the
+    // closes come from this shutdown and keep their mark.
+    let captured = false;
+    const unsubscribeTurnOutcomes = agentManager.subscribe(
+      (event) => {
+        if (event.type === "agent_stream" && event.event.type === "turn_completed")
+          restartRecovery.forgetRunningAgent(event.agentId);
+        if (!captured && event.type === "agent_state" && event.agent.lifecycle === "closed")
+          restartRecovery.forgetRunningAgent(event.agent.id);
+      },
+      { replayState: false },
+    );
     const keepTerminals = options?.keepTerminals === true;
     let terminalShutdownError: unknown = null;
     localCredential = null;
@@ -2065,8 +2088,12 @@ export async function createPaseoDaemon(
     await finishSubscriptions.close();
     await wsServer?.agentMessages.close();
     agentManager.prepareForShutdown();
+    // Ingress is frozen now; note turns that started after the first note.
+    noteRunningAgents();
     await restartRecovery.captureRunningAgents();
+    captured = true;
     await closeAllAgents(logger, agentManager);
+    unsubscribeTurnOutcomes();
     await withTimeout({
       promise: pluginRuntime.drainEvents(),
       timeoutMs: AGENT_CLOSE_TIMEOUT_MS,

@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-1
 import { promises as fs, type Dirent } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -141,6 +142,7 @@ export class AgentStorage {
   private readonly activeIds = new Set<string>();
   private readonly promptTimeByAgent = new Map<string, string>();
   private readonly promptTimes = new Map<string, string>();
+  private heldResumeMarks: Set<string> = new Set();
   private loaded = false;
   private baseDir: string;
   private loadPromise: Promise<void> | null = null;
@@ -399,6 +401,30 @@ export class AgentStorage {
     this.pathsById.delete(agentId);
   }
 
+  /**
+   * Keeps these agents' resume marks through later snapshots. Shutdown holds the agents that were
+   * running when it began: a Claude Code or Pi turn fails as the stop tears it down, and the
+   * idle or error snapshot that follows must not cancel the resume.
+   */
+  holdResumeMarks(agentIds: Iterable<string>): void {
+    for (const agentId of agentIds) this.heldResumeMarks.add(agentId);
+  }
+
+  /** An agent whose turn finished cleanly during shutdown has nothing to resume. */
+  releaseResumeMark(agentId: string): void {
+    this.heldResumeMarks.delete(agentId);
+  }
+
+  /** Sets only `resumeOnStartup`, on the record as it stands, so a newer snapshot is kept. */
+  async setResumeOnStartup(agentId: string, resumeOnStartup: boolean): Promise<void> {
+    await this.load();
+    if (!this.cache.has(agentId)) return;
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) throw new Error(`Agent ${agentId} not found`);
+      return { ...existing, resumeOnStartup };
+    });
+  }
+
   async applySnapshot(
     agent: ManagedAgent,
     options?: { title?: string | null; internal?: boolean },
@@ -423,8 +449,9 @@ export class AgentStorage {
       }
       // Background is fixed at creation; a runtime opened without it cannot clear it.
       if (existing?.background) record.background = true;
-      record.resumeOnStartup =
-        existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+      record.resumeOnStartup = this.heldResumeMarks.has(agent.id)
+        ? existing?.resumeOnStartup
+        : existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
       return record;
     });
   }
