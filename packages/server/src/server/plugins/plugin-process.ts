@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-12
 import { PluginAgentTools } from "./agent-tools.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
@@ -513,7 +514,8 @@ export function createPluginWorker(options: {
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
     });
-    paseo = createPaseoApi(daemonClient);
+    const pluginPaseo = createPaseoApi(daemonClient);
+    paseo = pluginPaseo;
     await daemonClient.connect();
     settingsStore = message.settingsDirectory
       ? new PluginSettingsStore(message.settingsDirectory, (settingsId) =>
@@ -521,6 +523,8 @@ export function createPluginWorker(options: {
         )
       : null;
     const contributedCleanup = contribute({
+      // The same API hooks and handlers receive, here from the start (idimsh/paseo PC-12).
+      paseo: pluginPaseo,
       handle,
       registerProvider,
       registerUsageSource,

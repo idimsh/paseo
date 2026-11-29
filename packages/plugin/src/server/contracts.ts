@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-12
 import type { PaseoApi } from "@getpaseo/client";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginRpcContract, PluginSubscriptionContract, PluginWireInput } from "../rpc.js";
@@ -42,6 +43,14 @@ export interface PluginSettings<Schema extends ZodType> {
 }
 
 export interface PluginServerContext extends PluginLifecycleRegistration {
+  /**
+   * The plugin's Paseo API, available as soon as the plugin starts: the same object hooks and handlers
+   * receive as `context.paseo`. Use it for work that cannot wait for a call, such as reconciling state
+   * at start. Its connection belongs to the plugin subprocess and closes when the plugin stops. Do not use
+   * it in the plugin's cleanup function: the API is disposed before cleanup runs.
+   * (idimsh/paseo PC-12)
+   */
+  readonly paseo: PaseoApi;
   registerSettings<Schema extends ZodType>(
     definition: import("../settings.js").SettingsDefinition<Schema>,
   ): PluginSettings<Schema>;

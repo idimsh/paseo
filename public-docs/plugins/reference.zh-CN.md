@@ -4,6 +4,8 @@ description: 本地插件文件、客户端和服务端运行时、平台限制�
 nav: 参考
 ---
 
+<!-- Modified in idimsh/paseo: PC-12 -->
+
 # 插件参考 {#plugin-reference}
 
 从[插件快速上手](/docs/plugins)开始创建你的第一个插件。
@@ -2470,7 +2472,7 @@ export default function contribute(server: PluginServerContext) {
 
 输入和输出在两端都会校验。RPC 名称以小写字母开头，由小写字母、数字、点、连字符或下划线组成。`useRpc()` 返回一个带类型的异步函数。请求状态、缓存和变更请使用 TanStack Query。
 
-后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。它们的连接属于子进程，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
+后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。服务端上下文也从 `contribute()` 运行起就以 `server.paseo` 提供它，用于不能等到调用时才做的工作，例如在启动时核对状态；不要在插件的清理函数中使用它，因为清理运行前该 API 已被释放（idimsh/paseo PC-12）。它们的连接属于子进程，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
 
 ## 从 daemon 推送事件 {#subscriptions}
 

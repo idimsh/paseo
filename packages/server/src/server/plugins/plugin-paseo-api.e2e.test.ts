@@ -1,3 +1,4 @@
+// Modified in idimsh/paseo: PC-12
 import { measureMainThreadWork } from "../../test-utils/main-thread-work.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -199,6 +200,75 @@ export default function contribute(server: PluginServerContext) {
     expect(agents.entries.map((entry) => entry.agent.id)).toContain(
       Reflect.get(created, "agentId"),
     );
+  } finally {
+    await client.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 60_000);
+
+// idimsh/paseo PC-12: a plugin reaches its Paseo API at start, before any hook or RPC call.
+test("plugin reads its Paseo API at start through the server context", async () => {
+  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-api-startup-plugin-"));
+  const workspaceDirectory = await mkdtemp(path.join(tmpdir(), "paseo-api-startup-workspace-"));
+  roots.push(pluginDirectory, workspaceDirectory);
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "paseo-api-startup",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `import { defineRpc } from "@getpaseo/plugin";
+import { type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+const seen = defineRpc({
+  name: "seen",
+  input: z.object({}),
+  output: z.object({ agentIds: z.array(z.string()), sameApi: z.boolean() }),
+});
+
+export default function contribute(server: PluginServerContext) {
+  // Started before any call reaches the plugin.
+  const atStart = server.paseo.agents
+    .list({ page: { limit: 100 } })
+    .then((result) => result.entries.map((entry) => entry.agent.id));
+  server.handle(seen, async (_input, { paseo }) => ({
+    agentIds: await atStart,
+    sameApi: paseo === server.paseo,
+  }));
+  return () => undefined;
+}`,
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.4.0",
+  });
+
+  try {
+    await client.connect();
+    const existing = await client.createAgent({
+      provider: "pi",
+      cwd: workspaceDirectory,
+      initialPrompt: "Created before the plugin starts",
+    });
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await expect(client.installDirectoryPlugin(pluginDirectory)).resolves.toMatchObject({
+      id: "paseo-api-startup",
+      status: "running",
+    });
+
+    await expect(client.invokePluginRpc("paseo-api-startup", "seen", {})).resolves.toEqual({
+      agentIds: expect.arrayContaining([existing.id]),
+      sameApi: true,
+    });
+    await client.removePlugin("paseo-api-startup");
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
