@@ -1,4 +1,4 @@
-// Modified in idimsh/paseo: PC-3
+// Modified in idimsh/paseo: PC-3, PC-8
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
@@ -17,7 +17,12 @@ import { z } from "zod";
 import { ensureValidJson } from "../../json-utils.js";
 import type { Logger } from "pino";
 
-import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
+import type {
+  AgentMode,
+  AgentPermissionResponse,
+  AgentProvider,
+  AgentSessionConfig,
+} from "../agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   ActiveTurnBehaviorSchema,
@@ -91,6 +96,7 @@ import {
   waitForAgentRunStartWithTimeout,
 } from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
+import { ALLOW_ALWAYS_ACTION_ID } from "../permission-policy.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
@@ -3417,6 +3423,26 @@ function createToolCatalog(
     },
   );
 
+  // An agent's answer to a Claude prompt is a one-time answer: saving rules, through "Allow, don't
+  // ask again" or permission updates, is the operator's (PC-8). Other providers use their own
+  // action ids, so their answers pass unchanged.
+  function oneTimeAnswer(
+    agentId: string,
+    requestId: string,
+    response: AgentPermissionResponse,
+  ): AgentPermissionResponse {
+    const request = agentManager.getAgent(agentId)?.pendingPermissions.get(requestId);
+    if (request?.provider !== "claude" || response.behavior !== "allow") return response;
+    return {
+      ...response,
+      selectedActionId:
+        response.selectedActionId === ALLOW_ALWAYS_ACTION_ID
+          ? undefined
+          : response.selectedActionId,
+      updatedPermissions: undefined,
+    };
+  }
+
   registerTool(
     "respond_to_permission",
     {
@@ -3437,7 +3463,7 @@ function createToolCatalog(
         agentManager,
         agentId,
         requestId,
-        response,
+        response: oneTimeAnswer(agentId, requestId, response),
         logger: childLogger,
       });
       return {

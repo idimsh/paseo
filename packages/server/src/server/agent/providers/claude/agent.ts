@@ -1,9 +1,17 @@
+// Modified in idimsh/paseo: PC-8
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
+import {
+  ALLOW_ALWAYS_ACTION_ID,
+  allowRulesInPolicy,
+  ruleAllows,
+  rulesForPermissionRequest,
+  toolRuleSuggestions,
+} from "../../permission-policy.js";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -1202,6 +1210,21 @@ function buildClaudeQuestionPermissionSummary(
 
 function getClaudeModeLabel(modeId: PermissionMode): string {
   return DEFAULT_MODES.find((mode) => mode.id === modeId)?.label ?? modeId;
+}
+
+// "Allow, don't ask again" (idimsh/paseo PC-8): offered on tool requests of a provider with a
+// permission policy, or when Claude suggests a rule to save.
+function buildClaudeToolPermissionActions(): AgentPermissionAction[] {
+  return [
+    { id: "reject", label: "Deny", behavior: "deny", variant: "danger", intent: "dismiss" },
+    { id: "accept", label: "Allow", behavior: "allow", variant: "primary" },
+    {
+      id: ALLOW_ALWAYS_ACTION_ID,
+      label: "Allow, don't ask again",
+      behavior: "allow",
+      variant: "secondary",
+    },
+  ];
 }
 
 function buildClaudePlanPermissionActions(
@@ -2571,6 +2594,10 @@ class ClaudeAgentSession implements AgentSession {
   private queryRestartNeeded = false;
   /** True from the moment a query's launch options are copied until the query exists. */
   private queryStarting = false;
+  // The ask rules the running query was launched with (PC-8): Claude Code keeps them until the
+  // query relaunches, so requests the current policy now allows are answered here.
+  private launchAskRules = new Set<string>();
+  private launchAllowRules = new Set<string>();
   private pendingInterruptAbort = false;
   /**
    * Whether Claude's main session is inside one of its own turns: set by system/init and by a
@@ -3171,6 +3198,72 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  private permissionActionsFor(
+    kind: AgentPermissionRequest["kind"],
+    toolName: string,
+    suggestions: AgentPermissionRequest["suggestions"],
+  ): AgentPermissionAction[] | undefined {
+    if (kind === "plan") return buildClaudePlanPermissionActions(this.planResumeMode);
+    if (kind !== "tool") return undefined;
+    const request = { name: toolName, suggestions };
+    const policy = this.config.providerOptions.settings?.permissions;
+    // Offered only where it would stop the prompts: the move must succeed in this session's policy.
+    const canSave = policy
+      ? allowRulesInPolicy(policy, rulesForPermissionRequest(request)).ok
+      : toolRuleSuggestions(request).length > 0;
+    return canSave ? buildClaudeToolPermissionActions() : undefined;
+  }
+
+  private hasPermissionPolicy(): boolean {
+    return this.config.providerOptions.settings?.permissions !== undefined;
+  }
+
+  /**
+   * Takes a new policy for later launches. The running query keeps the ask rules it was launched
+   * with (Claude Code merges settings sources, so a flag update cannot drop one), and relaunching
+   * it would end its background tasks; so requests the new policy allows are answered here,
+   * including any already waiting.
+   */
+  async updatePermissionPolicy(permissions: Record<string, unknown>): Promise<void> {
+    const providerOptions = this.config.providerOptions;
+    this.config.providerOptions = {
+      ...providerOptions,
+      settings: {
+        ...providerOptions.settings,
+        permissions: permissions as NonNullable<ClaudeProviderOptions["settings"]>["permissions"],
+      },
+    };
+    for (const [requestId, pending] of this.pendingPermissions) {
+      if (pending.request.kind !== "tool" || !this.allowedInSession(pending.request)) continue;
+      this.pendingPermissions.delete(requestId);
+      pending.cleanup?.();
+      pending.resolve({ behavior: "allow", updatedInput: pending.request.input ?? {} });
+      this.pushEvent({
+        type: "permission_resolved",
+        provider: "claude",
+        requestId,
+        resolution: { behavior: "allow" },
+      });
+    }
+  }
+
+  /** Allowed by the current policy, though the running query does not apply that yet. */
+  private allowedInSession(request: Pick<AgentPermissionRequest, "name" | "suggestions">): boolean {
+    const policy = this.config.providerOptions.settings?.permissions;
+    if (!policy) return false;
+    const stillAsked = new Set(policy.ask ?? []);
+    // Rules the running query does not apply yet: allowed since launch, or freed from an ask rule.
+    const answered = (policy.allow ?? []).filter(
+      (rule) =>
+        (!this.launchAllowRules.has(rule) || this.launchAskRules.has(rule)) &&
+        !stillAsked.has(rule),
+    );
+    if (answered.length === 0) return false;
+    return rulesForPermissionRequest(request).every((rule) =>
+      answered.some((allowRule) => ruleAllows(allowRule, rule)),
+    );
+  }
+
   getPendingPermissions(): AgentPermissionRequest[] {
     return Array.from(this.pendingPermissions.values()).map((entry) => entry.request);
   }
@@ -3289,10 +3382,21 @@ class ClaudeAgentSession implements AgentSession {
               pending.request.input ?? undefined,
             )
           : (response.updatedInput ?? pending.request.input ?? {});
+      // A provider policy is owned by the daemon (PC-8): nothing is saved to a settings file
+      // through Claude Code, whichever client answered; session-only updates still apply.
+      // Without a policy, "don't ask again" saves Claude's suggested rules for this tool.
+      const requestedUpdates =
+        response.selectedActionId === ALLOW_ALWAYS_ACTION_ID && !response.updatedPermissions
+          ? toolRuleSuggestions(pending.request)
+          : response.updatedPermissions;
       const result: PermissionResult = {
         behavior: "allow",
         updatedInput,
-        updatedPermissions: this.normalizePermissionUpdates(response.updatedPermissions),
+        updatedPermissions: this.normalizePermissionUpdates(
+          this.hasPermissionPolicy()
+            ? requestedUpdates?.filter((update) => update.destination === "session")
+            : requestedUpdates,
+        ),
       };
       pending.resolve(result);
     } else {
@@ -3876,6 +3980,10 @@ class ClaudeAgentSession implements AgentSession {
     const input = createAsyncMessageInput<SDKUserMessage>();
     // buildOptions copies the launch options before it waits, so from here they are fixed.
     this.queryStarting = true;
+    // The rules this query launches with (PC-8), read before buildOptions waits so a policy
+    // change during that wait is not mistaken for one the query already applies.
+    this.launchAskRules = new Set(this.config.providerOptions.settings?.permissions?.ask ?? []);
+    this.launchAllowRules = new Set(this.config.providerOptions.settings?.permissions?.allow ?? []);
     let options: ClaudeOptions;
     try {
       options = await this.buildOptions(launchMode);
@@ -5694,9 +5802,13 @@ class ClaudeAgentSession implements AgentSession {
       suggestions: options.suggestions?.map((suggestion) => ({
         ...suggestion,
       })),
-      actions: kind === "plan" ? buildClaudePlanPermissionActions(this.planResumeMode) : undefined,
+      actions: this.permissionActionsFor(kind, toolName, options.suggestions),
       metadata: Object.keys(metadata).length ? metadata : undefined,
     };
+
+    if (kind === "tool" && this.allowedInSession(request)) {
+      return { behavior: "allow", updatedInput: input };
+    }
 
     this.pushEvent({
       type: "permission_requested",

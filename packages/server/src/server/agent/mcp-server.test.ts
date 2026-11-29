@@ -7006,6 +7006,52 @@ describe("stop MCP tools across hosts", () => {
   });
 });
 
+describe("respond_to_permission MCP tool", () => {
+  async function respond(provider: string, response: Record<string, unknown>) {
+    const deps = createTestDeps();
+    deps.spies.agentManager.getAgent.mockReturnValue({
+      pendingPermissions: new Map([["request-1", { provider }]]),
+    });
+    const server = await createAgentMcpServer({
+      agentManager: deps.agentManager,
+      agentStorage: deps.agentStorage,
+      providerSnapshotManager: createClaudeOnlyManager(),
+      logger: createTestLogger(),
+    });
+    await registeredTool(server, "respond_to_permission").handler({
+      agentId: "child",
+      requestId: "request-1",
+      response,
+    });
+    return deps.spies.agentManager.respondToPermission.mock.calls[0]?.[2];
+  }
+  const rule = {
+    type: "addRules",
+    rules: [{ toolName: "Bash" }],
+    behavior: "allow",
+    destination: "session",
+  };
+
+  it("answers an agent's reply to a Claude prompt as a one-time allow (PC-8)", async () => {
+    expect(
+      await respond("claude", {
+        behavior: "allow",
+        selectedActionId: "allow_always",
+        updatedPermissions: [rule],
+      }),
+    ).toEqual({ behavior: "allow", selectedActionId: undefined, updatedPermissions: undefined });
+  });
+
+  it("passes other providers' answers unchanged; their action ids are their own", async () => {
+    const answer = {
+      behavior: "allow",
+      selectedActionId: "allow_always",
+      updatedPermissions: [rule],
+    };
+    expect(await respond("opencode", answer)).toEqual(answer);
+  });
+});
+
 describe("agent profile listing MCP tool", () => {
   const logger = createTestLogger();
 
